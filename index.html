@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ASR Bag Inventory Tracker - Cloud Enabled</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Firebase SDKs -->
+    <script src="https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js" type="module"></script>
+    <script src="https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js" type="module"></script>
+    <script src="https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js" type="module"></script>
+    <style>
+        .status-expired { background-color: #fee2e2; color: #991b1b; border: 1px solid #f87171; }
+        .status-warning { background-color: #fef3c7; color: #92400e; border: 1px solid #fbbf24; }
+        .status-ok { background-color: #dcfce7; color: #166534; border: 1px solid #4ade80; }
+        .status-missing { background-color: #f3f4f6; color: #374151; border: 1px solid #d1d5db; }
+       
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+        .animate-fade-in { animation: fadeIn 0.3s ease-out forwards; }
+    </style>
+</head>
+<body class="bg-slate-50 font-sans text-slate-900 min-h-screen">
+
+    <div class="max-w-6xl mx-auto px-4 py-8">
+        <!-- Header -->
+        <header class="mb-8 flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div>
+                <h1 class="text-3xl font-bold text-slate-800 tracking-tight flex items-center gap-2">
+                    ASR Bag Inventory
+                    <span id="sync-indicator" class="text-xs font-normal bg-slate-200 text-slate-600 px-2 py-1 rounded-full">Offline Mode</span>
+                </h1>
+                <p class="text-slate-500">Active Shooter Response Equipment Tracking Dashboard</p>
+            </div>
+           
+            <div class="flex flex-wrap gap-2">
+                <button id="btn-save-cloud" class="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg text-sm font-medium transition-all shadow-sm flex items-center gap-2">
+                    <span>Save to Cloud</span>
+                </button>
+                <button id="btn-copy-sheets" class="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg text-sm font-medium transition-all shadow-sm flex items-center gap-2">
+                    <span>Copy for Google Sheets</span>
+                </button>
+            </div>
+        </header>
+
+        <!-- Summary Stats -->
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-8">
+            <div class="bg-white p-4 rounded-xl shadow-sm border border-slate-200">
+                <p class="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-1">Total Units</p>
+                <p class="text-2xl font-bold text-slate-800">7 Units</p>
+            </div>
+            <div class="bg-white p-4 rounded-xl shadow-sm border border-slate-200">
+                <p class="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-1">Items Expired</p>
+                <p id="total-expired" class="text-2xl font-bold text-red-600">--</p>
+            </div>
+            <div class="bg-white p-4 rounded-xl shadow-sm border border-slate-200">
+                <p class="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-1">Last Sync</p>
+                <p id="last-sync-time" class="text-2xl font-bold text-blue-600">Local</p>
+            </div>
+        </div>
+
+        <!-- Navigation Tabs -->
+        <nav class="flex flex-wrap gap-2 mb-6" id="tabs-container"></nav>
+
+        <!-- Main Content Area -->
+        <div id="content-area" class="space-y-6 min-h-[400px]"></div>
+    </div>
+
+    <!-- Feedback Toast -->
+    <div id="toast" class="fixed bottom-8 right-8 bg-slate-800 text-white px-6 py-3 rounded-xl shadow-2xl opacity-0 pointer-events-none transition-all duration-300 translate-y-4 flex items-center gap-3">
+        <span id="toast-msg">Action Successful</span>
+    </div>
+
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, onAuthStateChanged, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, setDoc, getDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Firebase Configuration
+        const firebaseConfig = {
+            "apiKey": "demo-key",
+            "authDomain": "demo.firebaseapp.com",
+            "projectId": "demo-project",
+            "storageBucket": "demo.appspot.com",
+            "messagingSenderId": "123456789",
+            "appId": "1:123456789:web:abcdef"
+        };
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        const db = getFirestore(app);
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'asr-tracker-default';
+
+        // Initial Data
+        let inventory = {
+            "Battalion 1": {
+                status: "Complete",
+                bags: [
+                    {
+                        name: "Mother Bag",
+                        subsets: "3 Pouches, 1 Mega Mover",
+                        items: [
+                            { name: "Mega Mover", qty: 1, exp: "N/A" },
+                            { name: "Trauma Shears", qty: 3, exp: "N/A" },
+                            { name: "Tourniquets", qty: 9, exp: "N/A" },
+                            { name: "Hyfin Chest Seals", qty: 12, exp: "2025-08-31" },
+                            { name: "QuickClot Gauze", qty: 3, exp: "2024-10-28" }
+                        ]
+                    },
+                    {
+                        name: "Drop Leg Bag (x3)",
+                        subsets: "Individual Deployable",
+                        items: [
+                            { name: "Trauma Shears", qty: 3, exp: "N/A" },
+                            { name: "Tourniquets", qty: 9, exp: "N/A" },
+                            { name: "Hyfin Chest Seals", qty: 12, exp: "2025-08-31" },
+                            { name: "QuickClot Gauze", qty: 3, exp: "2024-10-28" }
+                        ]
+                    }
+                ]
+            },
+            "Battalion 1 Reserve": {
+                status: "Complete",
+                bags: [
+                    {
+                        name: "Mother Bag",
+                        subsets: "3 Pouches, 1 Mega Mover",
+                        items: [
+                            { name: "Mega Mover", qty: 1, exp: "N/A" },
+                            { name: "Hyfin Chest Seals", qty: 12, exp: "2029-04-30" },
+                            { name: "Tourniquets", qty: 9, exp: "N/A" },
+                            { name: "QuickClot Combat Gauze", qty: 3, exp: "2028-10-28" },
+                            { name: "Sensi-wrap Bandage", qty: 3, exp: "N/A" },
+                            { name: "SWAT-T Tourniquet", qty: 3, exp: "N/A" }
+                        ]
+                    },
+                    {
+                        name: "Drop Leg Bag (x4)",
+                        subsets: "Individual Deployable",
+                        items: [
+                            { name: "Trauma Shears", qty: 4, exp: "N/A" },
+                            { name: "Tourniquets", qty: 12, exp: "N/A" },
+                            { name: "QuickClot Combat Gauze", qty: 4, exp: "2028-10-28" },
+                            { name: "Hyfin Chest Seals", qty: 16, exp: "2029-07-31" },
+                            { name: "Sensi-wrap", qty: 4, exp: "N/A" },
+                            { name: "SWAT-T Tourniquet", qty: 4, exp: "N/A" }
+                        ]
+                    }
+                ]
+            },
+            "Battalion 2": { status: "Pending", bags: [] },
+            "Battalion 2 Reserve": { status: "Pending", bags: [] },
+            "Battalion 3": { status: "Pending", bags: [] },
+            "Battalion 3 Reserve": { status: "Pending", bags: [] },
+            "Training Bag": {
+                status: "Complete",
+                bags: [
+                    {
+                        name: "Training Kit",
+                        subsets: "Mixed Contents",
+                        items: [{ name: "Training TQs", qty: 10, exp: "N/A" }]
+                    }
+                ]
+            }
+        };
+
+        const today = new Date();
+        let currentTab = "Battalion 1";
+        let user = null;
+
+        // UI Helpers
+        function showToast(msg) {
+            const toast = document.getElementById('toast');
+            document.getElementById('toast-msg').innerText = msg;
+            toast.classList.remove('opacity-0', 'translate-y-4', 'pointer-events-none');
+            setTimeout(() => {
+                toast.classList.add('opacity-0', 'translate-y-4', 'pointer-events-none');
+            }, 3000);
+        }
+
+        function getStatus(expDateStr) {
+            if (expDateStr === "N/A" || !expDateStr) return "OK";
+            const exp = new Date(expDateStr);
+            const diffDays = Math.ceil((exp - today) / (1000 * 60 * 60 * 24));
+            if (diffDays < 0) return "EXPIRED";
+            if (diffDays < 90) return "NEAR EXPIRATION";
+            return "OK";
+        }
+
+        function getStatusClass(status) {
+            switch(status) {
+                case "EXPIRED": return "status-expired";
+                case "NEAR EXPIRATION": return "status-warning";
+                default: return "status-ok";
+            }
+        }
+
+        function renderTabs() {
+            const container = document.getElementById('tabs-container');
+            container.innerHTML = '';
+            Object.keys(inventory).forEach(key => {
+                const btn = document.createElement('button');
+                const isActive = currentTab === key;
+                btn.className = `px-4 py-2 rounded-lg text-sm font-medium transition-all ${isActive ? 'bg-indigo-600 text-white shadow-md' : 'bg-white text-slate-600 border border-slate-200 hover:border-indigo-300'}`;
+                btn.innerText = key;
+                btn.onclick = () => {
+                    currentTab = key;
+                    renderTabs();
+                    renderContent();
+                };
+                container.appendChild(btn);
+            });
+        }
+
+        function renderContent() {
+            const container = document.getElementById('content-area');
+            const data = inventory[currentTab];
+           
+            if (!data || data.status === "Pending") {
+                container.innerHTML = `
+                    <div class="bg-white p-12 rounded-2xl border-2 border-dashed border-slate-200 text-center animate-fade-in">
+                        <div class="text-slate-300 mb-4">
+                            <svg class="w-16 h-16 mx-auto" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"></path></svg>
+                        </div>
+                        <h3 class="text-xl font-bold text-slate-700">Inventory Data Missing</h3>
+                        <p class="text-slate-500 mb-6">Complete the physical inspection for ${currentTab} to update these records.</p>
+                    </div>
+                `;
+                return;
+            }
+
+            let html = `<div class="grid grid-cols-1 gap-6 animate-fade-in">`;
+            data.bags.forEach(bag => {
+                html += `
+                    <div class="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
+                        <div class="bg-slate-50 px-6 py-4 border-b border-slate-200 flex justify-between items-center">
+                            <div>
+                                <h2 class="text-lg font-bold text-slate-800">${bag.name}</h2>
+                                <p class="text-xs text-slate-400 font-mono tracking-widest uppercase">${bag.subsets}</p>
+                            </div>
+                        </div>
+                        <div class="overflow-x-auto">
+                            <table class="w-full text-left text-sm">
+                                <thead class="bg-slate-50/50 text-slate-400 uppercase text-[10px] font-bold">
+                                    <tr>
+                                        <th class="px-6 py-4">Item Name</th>
+                                        <th class="px-6 py-4">Quantity</th>
+                                        <th class="px-6 py-4">Exp Date</th>
+                                        <th class="px-6 py-4 text-right">Status</th>
+                                    </tr>
+                                </thead>
+                                <tbody class="divide-y divide-slate-100">`;
+
+                bag.items.forEach(item => {
+                    const status = getStatus(item.exp);
+                    html += `
+                        <tr class="hover:bg-slate-50/50 transition-colors">
+                            <td class="px-6 py-4 font-semibold text-slate-700">${item.name}</td>
+                            <td class="px-6 py-4 text-slate-500">${item.qty}</td>
+                            <td class="px-6 py-4 text-slate-400 font-mono">${item.exp === 'N/A' ? '—' : item.exp}</td>
+                            <td class="px-6 py-4 text-right">
+                                <span class="px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider ${getStatusClass(status)}">
+                                    ${status}
+                                </span>
+                            </td>
+                        </tr>`;
+                });
+                html += `</tbody></table></div></div>`;
+            });
+            html += `</div>`;
+            container.innerHTML = html;
+            updateTotals();
+        }
+
+        function updateTotals() {
+            let expiredCount = 0;
+            Object.values(inventory).forEach(truck => {
+                if(truck.bags) {
+                    truck.bags.forEach(bag => {
+                        bag.items.forEach(item => {
+                            if (getStatus(item.exp) === "EXPIRED") expiredCount++;
+                        });
+                    });
+                }
+            });
+            document.getElementById('total-expired').innerText = expiredCount;
+        }
+
+        // Export Functionality
+        async function copyForGoogleSheets() {
+            let output = "Truck\tBag Name\tSubset\tItem Name\tQty\tExpiration Date\tStatus\n";
+           
+            Object.entries(inventory).forEach(([truckName, data]) => {
+                if(data.bags) {
+                    data.bags.forEach(bag => {
+                        bag.items.forEach(item => {
+                            const status = getStatus(item.exp);
+                            output += `${truckName}\t${bag.name}\t${bag.subsets}\t${item.name}\t${item.qty}\t${item.exp}\t${status}\n`;
+                        });
+                    });
+                }
+            });
+
+            try {
+                const textArea = document.createElement("textarea");
+                textArea.value = output;
+                document.body.appendChild(textArea);
+                textArea.select();
+                const success = document.execCommand('copy');
+                document.body.removeChild(textArea);
+               
+                if (success) {
+                    showToast("Ready to Paste in Google Sheets!");
+                }
+            } catch (err) {
+                console.error('Failed to copy: ', err);
+            }
+        }
+
+        // Cloud Storage Logic
+        async function saveToCloud() {
+            if (!user) {
+                showToast("Auth Error: Reconnecting...");
+                return;
+            }
+            try {
+                // FIXED: Use an even number of segments for the document path
+                const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'inventory', 'master');
+                await setDoc(docRef, {
+                    inventory: inventory,
+                    lastUpdated: new Date().toISOString(),
+                    updatedBy: user.uid
+                });
+                showToast("Cloud Sync Complete");
+                document.getElementById('last-sync-time').innerText = new Date().toLocaleTimeString();
+            } catch (error) {
+                console.error("Save Error:", error);
+                showToast("Save Failed: Check Connection");
+            }
+        }
+
+        async function loadFromCloud() {
+            if (!user) return;
+            // FIXED: Use an even number of segments for the document path
+            const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'inventory', 'master');
+           
+            onSnapshot(docRef, (snapshot) => {
+                if (snapshot.exists()) {
+                    inventory = snapshot.data().inventory;
+                    const dateStr = snapshot.data().lastUpdated;
+                    document.getElementById('last-sync-time').innerText = new Date(dateStr).toLocaleTimeString();
+                    document.getElementById('sync-indicator').innerText = "Cloud Sync Active";
+                    document.getElementById('sync-indicator').classList.replace('bg-slate-200', 'bg-emerald-100');
+                    document.getElementById('sync-indicator').classList.replace('text-slate-600', 'text-emerald-700');
+                    renderTabs();
+                    renderContent();
+                } else {
+                    document.getElementById('sync-indicator').innerText = "First-time Setup";
+                    renderTabs();
+                    renderContent();
+                }
+            }, (error) => {
+                console.error("Listen error:", error);
+            });
+        }
+
+        // Init Lifecycle
+        const initAuth = async () => {
+            try {
+                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                    await signInWithCustomToken(auth, __initial_auth_token);
+                } else {
+                    await signInAnonymously(auth);
+                }
+            } catch (e) {
+                console.error("Auth init failed", e);
+            }
+        };
+
+        onAuthStateChanged(auth, (u) => {
+            user = u;
+            if (user) {
+                loadFromCloud();
+            }
+        });
+
+        // Event Listeners
+        document.getElementById('btn-copy-sheets').addEventListener('click', copyForGoogleSheets);
+        document.getElementById('btn-save-cloud').addEventListener('click', saveToCloud);
+
+        // Start
+        window.addEventListener('load', () => {
+            initAuth();
+            renderTabs();
+            renderContent();
+        });
+    </script>
+</body>
+</html>
